@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script>
+(function () {
+  var re = /(^|\/)FTL\.data$/, nativeFetch = window.fetch.bind(window), cache;
+  function load() {
+    return cache || (cache = (async function () {
+      var parts = [], size = 0;
+      for (var i = 1; ; i++) {
+        var r = await nativeFetch("FTL.data.part" + i);
+        if (!r.ok || /text\/html/i.test(r.headers.get("Content-Type") || "")) break;
+        var b = new Uint8Array(await r.arrayBuffer());
+        parts.push(b); size += b.length;
+      }
+      if (!parts.length) throw new Error("FTL.data.part1 not found");
+      var out = new Uint8Array(size), off = 0;
+      parts.forEach(function (p) { out.set(p, off); off += p.length; });
+      return out.buffer;
+    })());
+  }
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : input.url;
+    if (!re.test(String(url).split(/[?#]/)[0])) return nativeFetch(input, init);
+    return load().then(function (buf) {
+      return new Response(buf, { status: 200, headers: { "Content-Type": "application/octet-stream" } });
+    });
+  };
+  var open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, url) {
+    this._ftl = re.test(String(url).split(/[?#]/)[0]);
+    return open.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function () {
+    if (!this._ftl) return send.apply(this, arguments);
+    var x = this, type = x.responseType;
+    load().then(function (buf) {
+      var res = type === "blob" ? new Blob([buf]) : buf;
+      [["readyState", 4], ["status", 200], ["response", res]].forEach(function (p) {
+        Object.defineProperty(x, p[0], { value: p[1], configurable: true });
+      });
+      var ev = function (t) { return new ProgressEvent(t, { lengthComputable: true, loaded: buf.byteLength, total: buf.byteLength }); };
+      if (x.onreadystatechange) x.onreadystatechange(new Event("readystatechange"));
+      x.dispatchEvent(ev("progress")); x.dispatchEvent(ev("load")); x.dispatchEvent(ev("loadend"));
+    }, function () { x.dispatchEvent(new ProgressEvent("error")); });
+  };
+})();
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FTL: Faster Than Light</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #000; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+<script>
+  // Newer browsers dropped AudioListener.setVelocity, which the game's audio layer still calls.
+  if (window.AudioListener && !AudioListener.prototype.setVelocity) {
+    AudioListener.prototype.setVelocity = function () {};
+  }
+
+  var canvas = document.getElementById('canvas');
+
+  // Keep the game's own aspect ratio while filling the window.
+  function fitCanvas() {
+    var w = canvas.width, h = canvas.height;
+    if (!w || !h) return;
+    var s = Math.min(window.innerWidth / w, window.innerHeight / h);
+    var cw = Math.floor(w * s) + 'px', ch = Math.floor(h * s) + 'px';
+    if (canvas.style.width !== cw) canvas.style.width = cw;
+    if (canvas.style.height !== ch) canvas.style.height = ch;
+  }
+  window.addEventListener('resize', fitCanvas);
+  (function loop() { fitCanvas(); requestAnimationFrame(loop); })();
+
+  var Module = {
+    canvas: canvas,
+    TOTAL_STACK: 16 * 1024 * 1024,
+    // Files sit next to this page; strip any leading slash so they resolve relative to it.
+    locateFile: function (path) { return path.replace(/^\/+/, '').replace('FTL.js.mem', 'FTL_js.mem'); },
+    print: function (text) { console.log(text); },
+    printErr: function (text) { console.error(text); }
+  };
+</script>
+<script src="FTL.js"></script>
+</body>
+</html>
