@@ -107,6 +107,8 @@
         const href = new URL('gamedata/' + f.path, location.href).href;
         split.set(new URL(href).pathname, { href, size: f.size });
       }
+      // total bytes of the split game files, used for the asset counter
+      window.sporeTotal = [...split.values()].reduce((a, e) => a + e.size, 0);
       console.log('[split] ' + split.size + ' files served from pieces');
     });
 
@@ -191,6 +193,7 @@
         return answer(this, 416, new ArrayBuffer(0), {});
       }
       const data = readRangeSync(entry, r.start, r.end);
+      if (window.sporeOnLoad) window.sporeOnLoad(data.length);
       const h = { 'content-length': String(data.length), 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream' };
       if (r.partial) h['content-range'] = 'bytes ' + r.start + '-' + r.end + '/' + entry.size;
       console.log('[split] XHR ' + name + ' ' + (this._range || 'whole file') + ' -> ' + (r.partial ? 206 : 200) + ' (' + data.length + ' bytes)');
@@ -225,7 +228,9 @@
       const res = await realFetch(pieceName(entry, p), { headers: { Range: 'bytes=' + from + '-' + to } });
       if (!res.ok) throw new Error(pieceName(entry, p) + ': HTTP ' + res.status);
       const buf = new Uint8Array(await res.arrayBuffer());
-      parts.push(res.status === 206 ? buf : buf.subarray(from, to + 1));
+      const piece = res.status === 206 ? buf : buf.subarray(from, to + 1);
+      parts.push(piece);
+      if (window.sporeOnLoad) window.sporeOnLoad(piece.length);
     }
     return new Response(new Blob(parts), { status: status, headers: h });
   };
@@ -254,10 +259,28 @@
         shown = Math.max(shown, Math.min(e, 1)), $("fill").value = shown, t && ($("what").textContent = t)
       }
 
+      // ---- asset counter: "Loading assets… X MB / Y MB" ----
+      let wasmGot = 0,
+        shimGot = 0;
+      window.sporeOnLoad = n => { shimGot += n; paintAssets(); };
+      const MB = b => Math.round(b / 1048576) + "MB";
+
+      function assetsText() {
+        const total = SPORE_WASM_SIZE + (window.sporeTotal || 0);
+        const got = Math.min(wasmGot + shimGot, total);
+        return `Loading assets… ${MB(got)} / ${MB(total)}`;
+      }
+
+      function paintAssets() {
+        const total = SPORE_WASM_SIZE + (window.sporeTotal || 0);
+        const got = Math.min(wasmGot + shimGot, total);
+        progress(0.4 * got / total, assetsText());
+      }
+
       function booting() {
         bootStart = performance.now(), bootTimer = setInterval(() => {
           const e = (performance.now() - bootStart) / 1e3;
-          progress(.42 + .56 * (1 - Math.exp(-e / 12)), e < 20 ? "Starting the game…" : "Almost there…")
+          progress(.42 + .56 * (1 - Math.exp(-e / 12)), shimGot > 0 ? assetsText() : (e < 20 ? "Starting the game…" : "Almost there…"))
         }, 200)
       }
 
@@ -271,12 +294,13 @@
         let done = 0;
         for (let i = 1; i <= SPORE_WASM_PARTS; i++) {
           const buf = await SporeWeb.cachedFetch(`spore.wasm.part${String(i).padStart(3,"0")}`, (loaded) => {
-            const got = done + loaded;
-            progress(.38 * got / SPORE_WASM_SIZE, `Downloading the game… ${Math.round(got/1e6)} / ${Math.round(SPORE_WASM_SIZE/1e6)} MB`)
+            wasmGot = done + loaded;
+            paintAssets();
           });
           bufs.push(buf);
           done += buf.byteLength
         }
+        wasmGot = done;
         const out = new Uint8Array(done);
         let off = 0;
         for (const b of bufs) {
