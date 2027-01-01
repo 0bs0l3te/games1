@@ -173,7 +173,6 @@
     this._range = null;
     this._rt = '';
     return realOpen.apply(this, arguments);
-    if (!this._split && /\/gamedata\//.test(String(url))) console.log('[split] not split, passed through: ' + url);
   };
 
   XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
@@ -181,7 +180,7 @@
     return realSetHeader.call(this, name, value);
   };
 
-    XMLHttpRequest.prototype.send = function (body) {
+  XMLHttpRequest.prototype.send = function (body) {
     const entry = this._split;
     if (!entry) return realSend.call(this, body);
     const name = entry.href.split('/gamedata/')[1];
@@ -349,9 +348,13 @@
           print: log,
           printErr: log,
           onExit: e => {
+            // Guard: ignore repeat calls so exitRuntime() is not re-entered
+            if (state.status === "exited" || state.status === "aborted") return;
             state.status = "exited " + e, problem(`The game closed (code ${e}). Reload the page to play again.`)
           },
           onAbort: e => {
+            // Guard: ignore repeat calls so exitRuntime() is not re-entered
+            if (state.status === "exited" || state.status === "aborted") return;
             state.status = "aborted", problem(`The game stopped: ${e}. Reload the page to try again.`)
           }
         };
