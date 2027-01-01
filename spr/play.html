@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width,initial-scale=1" name="viewport" />
+    <title>Spore</title>
+    <style>
+      :root {
+        --bg: #000;
+        --fg: #f2f2ee;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        overflow: hidden;
+        font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+      }
+
+      /* the game: 4:3, as large as fits, centred, black bars around it */
+      #screen {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        width: min(100vw, calc(100vh * var(--aspect, 4 / 3)));
+        height: auto;
+        aspect-ratio: var(--aspect, 4 / 3);
+        max-height: 100vh;
+        background: #000;
+        outline: none;
+        opacity: 0;
+        transition: opacity .6s ease;
+      }
+
+      #screen.on {
+        opacity: 1;
+      }
+
+      /* loading screen: white page with black status text, like the repo loader */
+      .overlay {
+        position: fixed;
+        inset: 0;
+        background: #fff;
+        transition: opacity .6s ease;
+      }
+
+      .overlay.gone {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      #status {
+        color: #000;
+        font-family: cursive;
+        font-size: 48px;
+        text-align: center;
+        margin-top: 20px;
+        padding: 0 16px;
+      }
+
+      #problem {
+        color: #b00020;
+        font-family: system-ui, sans-serif;
+        font-size: 18px;
+        text-align: center;
+        max-width: 560px;
+        margin: 120px auto 0;
+        padding: 0 16px;
+      }
+
+      #start {
+        display: block;
+        margin: 120px auto 0;
+        font-family: cursive;
+        font-size: 32px;
+        color: #000;
+        background: #fff;
+        border: 3px solid #000;
+        padding: 12px 28px;
+        cursor: pointer;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+    <link href="data:," rel="icon" />
+  </head>
+  <body>
+    <canvas height="768" id="screen" width="1024"></canvas>
+    <div class="overlay" id="front">
+      <div id="status">Press play to start</div>
+      <button id="start">play spore</button>
+      <div hidden="" id="problem"></div>
+    </div>
+<script>
+// Serves the split gamedata files as whole files: XHR (the engine's httpfs) and fetch.
+// Each read is answered from the pieces <path>.part001, .part002, ... (19,922,944 bytes each, last one smaller).
+(function () {
+  const PIECE = 19922944;
+  const BOOTPACK = { path: 'bootpack', size: 134177298 };
+  const split = new Map();                       // pathname -> { href, size }
+  const realOpen = XMLHttpRequest.prototype.open;
+  const realSend = XMLHttpRequest.prototype.send;
+  const realSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  const realFetch = window.fetch.bind(window);
+
+  window.sporeSplitReady = realFetch('gamedata/list.json')
+    .then(r => r.json())
+    .then(data => {
+      for (const f of data.files.concat([BOOTPACK])) {
+        if (f.size <= PIECE || f.path === 'SporebinEP1/SporeApp.exe') continue;
+        const href = new URL('gamedata/' + f.path, location.href).href;
+        split.set(new URL(href).pathname, { href, size: f.size });
+      }
+      // total bytes of the split game files, used for the asset counter
+      window.sporeTotal = [...split.values()].reduce((a, e) => a + e.size, 0);
+      console.log('[split] ' + split.size + ' files served from pieces');
+    });
+
+  const pieceName = (entry, p) => entry.href + '.part' + String(p + 1).padStart(3, '0');
+  const lookup = url => split.get(new URL(String(url), location.href).pathname) || null;
+
+  // start/end of the requested bytes; partial is true when the request had a Range header
+  function parseRange(header, size) {
+    const m = header && /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+    if (!m || (!m[1] && !m[2])) return { start: 0, end: size - 1, partial: false };
+    let start, end = size - 1;
+    if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(Number(m[2]), size - 1); }
+    else start = Math.max(0, size - Number(m[2]));
+    return { start, end, partial: true, bad: start > end || start >= size };
+  }
+
+  // ---- synchronous XHR: raw bytes via overrideMimeType, never responseType ----
+  function pieceSync(entry, p, from, to) {
+    const x = new XMLHttpRequest();
+    realOpen.call(x, 'GET', pieceName(entry, p), false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    realSetHeader.call(x, 'Range', 'bytes=' + from + '-' + to);
+    realSend.call(x, null);
+    if (x.status !== 206 && x.status !== 200) throw new Error(pieceName(entry, p) + ': HTTP ' + x.status);
+    const s = x.responseText;
+    const bytes = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i) & 0xff;
+    return x.status === 206 ? bytes : bytes.subarray(from, to + 1);
+  }
+
+  function readRangeSync(entry, start, end) {
+    const out = new Uint8Array(end - start + 1);
+    let off = 0;
+    for (let p = Math.floor(start / PIECE); p <= Math.floor(end / PIECE); p++) {
+      const base = p * PIECE;
+      const from = Math.max(start, base) - base;
+      const to = Math.min(end, base + PIECE - 1) - base;
+      const bytes = pieceSync(entry, p, from, to);
+      out.set(bytes, off);
+      off += bytes.length;
+    }
+    return out;
+  }
+
+  function answer(x, status, buffer, headers) {
+    const props = { readyState: 4, status: status, statusText: status ? 'OK' : '', response: buffer, responseText: '' };
+    for (const k of Object.keys(props)) Object.defineProperty(x, k, { value: props[k], configurable: true });
+    const h = headers || {};
+    Object.defineProperty(x, 'getResponseHeader', { configurable: true, value: n => (h[String(n).toLowerCase()] ?? null) });
+    Object.defineProperty(x, 'getAllResponseHeaders', { configurable: true, value: () => Object.entries(h).map(([k, v]) => k + ': ' + v).join('\r\n') });
+  }
+
+  // The engine sets responseType on synchronous requests, which Chrome rejects on the main thread.
+  // For split files the value is just remembered, because the shim builds the response itself.
+  const rtDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseType');
+  Object.defineProperty(XMLHttpRequest.prototype, 'responseType', {
+    configurable: true,
+    get() { return this._split ? (this._rt || '') : rtDesc.get.call(this); },
+    set(v) { if (this._split) { this._rt = v; return; } rtDesc.set.call(this, v); },
+  });
+
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this._split = String(method).toUpperCase() === 'GET' ? lookup(url) : null;
+    this._range = null;
+    this._rt = '';
+    return realOpen.apply(this, arguments);
+  };
+
+  XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+    if (this._split && String(name).toLowerCase() === 'range') this._range = String(value);
+    return realSetHeader.call(this, name, value);
+  };
+
+  XMLHttpRequest.prototype.send = function (body) {
+    const entry = this._split;
+    if (!entry) return realSend.call(this, body);
+    const name = entry.href.split('/gamedata/')[1];
+    try {
+      const r = parseRange(this._range, entry.size);
+      if (r.bad) {
+        console.log('[split] XHR ' + name + ' ' + this._range + ' -> 416');
+        return answer(this, 416, new ArrayBuffer(0), {});
+      }
+      const data = readRangeSync(entry, r.start, r.end);
+      if (window.sporeOnLoad) window.sporeOnLoad(data.length);
+      const h = { 'content-length': String(data.length), 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream' };
+      if (r.partial) h['content-range'] = 'bytes ' + r.start + '-' + r.end + '/' + entry.size;
+      console.log('[split] XHR ' + name + ' ' + (this._range || 'whole file') + ' -> ' + (r.partial ? 206 : 200) + ' (' + data.length + ' bytes)');
+      answer(this, r.partial ? 206 : 200, data.buffer, h);
+    } catch (err) {
+      console.error('[split] XHR ' + name + ': ' + ((err && err.message) || err));
+      answer(this, 0, new ArrayBuffer(0), {});
+    }
+  };
+
+  // ---- fetch: the same reads, async ----
+  window.fetch = async function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    const entry = (method === 'GET' || method === 'HEAD') ? lookup(url) : null;
+    if (!entry) return realFetch(input, init);
+
+    const headers = new Headers((init && init.headers) || (input && input.headers) || undefined);
+    const r = parseRange(headers.get('Range'), entry.size);
+    if (r.bad) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + entry.size } });
+
+    const h = { 'Content-Length': String(r.end - r.start + 1), 'Accept-Ranges': 'bytes', 'Content-Type': 'application/octet-stream' };
+    if (r.partial) h['Content-Range'] = 'bytes ' + r.start + '-' + r.end + '/' + entry.size;
+    const status = r.partial ? 206 : 200;
+    if (method === 'HEAD') return new Response(null, { status: status, headers: h });
+
+    const parts = [];
+    for (let p = Math.floor(r.start / PIECE); p <= Math.floor(r.end / PIECE); p++) {
+      const base = p * PIECE;
+      const from = Math.max(r.start, base) - base;
+      const to = Math.min(r.end, base + PIECE - 1) - base;
+      const res = await realFetch(pieceName(entry, p), { headers: { Range: 'bytes=' + from + '-' + to } });
+      if (!res.ok) throw new Error(pieceName(entry, p) + ': HTTP ' + res.status);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const piece = res.status === 206 ? buf : buf.subarray(from, to + 1);
+      parts.push(piece);
+      if (window.sporeOnLoad) window.sporeOnLoad(piece.length);
+    }
+    return new Response(new Blob(parts), { status: status, headers: h });
+  };
+})();
+</script>
+    <script src="./sporeweb_a3337298.js"></script>
+    <script>
+      const $ = e => document.getElementById(e),
+        state = window.sporeRunner = {
+          lines: [],
+          status: "idle",
+          frames: 0
+        },
+        log = e => {
+          state.lines.push(e), state.lines.length > 5e3 && state.lines.splice(0, 1e3)
+        };
+
+      // status text at the top of the loading screen: always says what is happening
+      const say = t => { $("status").textContent = t; };
+
+      function problem(e) {
+        $("status").hidden = !0, $("start").hidden = !0, $("front").classList.remove("gone"), $("problem").hidden = !1, $("problem").textContent = e
+      }
+
+      // ---- asset counter ----
+      const SPORE_WASM_PARTS = 6,
+        SPORE_WASM_SIZE = 113698317;
+      let wasmGot = 0,
+        shimGot = 0,
+        bootStart = 0,
+        bootTimer = 0;
+      window.sporeOnLoad = n => { shimGot += n; paintAssets(); };
+      const MB = b => Math.round(b / 1048576) + "MB";
+
+      function assetsText() {
+        const total = SPORE_WASM_SIZE + (window.sporeTotal || 0);
+        const got = Math.min(wasmGot + shimGot, total);
+        return `Loading game files… ${MB(got)}`;
+      }
+
+      function paintAssets() {
+        say(assetsText());
+      }
+
+      function booting() {
+        bootStart = performance.now(), bootTimer = setInterval(() => {
+          const secs = Math.round((performance.now() - bootStart) / 1000);
+          const total = SPORE_WASM_SIZE + (window.sporeTotal || 0);
+          say(`Starting game engine… ${secs}s (${MB(shimGot)} game files read)`);
+        }, 200)
+      }
+
+      function reveal() {
+        clearInterval(bootTimer), state.status = "running", $("screen").classList.add("on"), $("front").classList.add("gone"), $("screen").focus()
+      }
+
+      async function fetchWasm() {
+        const bufs = [];
+        let done = 0;
+        for (let i = 1; i <= SPORE_WASM_PARTS; i++) {
+          const buf = await SporeWeb.cachedFetch(`spore.wasm.part${String(i).padStart(3,"0")}`, (loaded) => {
+            wasmGot = done + loaded;
+            paintAssets();
+          });
+          bufs.push(buf);
+          done += buf.byteLength
+        }
+        wasmGot = done;
+        const out = new Uint8Array(done);
+        let off = 0;
+        for (const b of bufs) {
+          out.set(new Uint8Array(b), off);
+          off += b.byteLength
+        }
+        return out.buffer
+      }
+      const probe = new OffscreenCanvas(16, 12).getContext("2d", {
+        willReadFrequently: !0
+      });
+
+      function hasPicture(e, t, n) {
+        probe.drawImage(e, 0, 0, t, n, 0, 0, 16, 12);
+        const s = probe.getImageData(0, 0, 16, 12).data;
+        for (let e = 0; e < s.length; e += 4)
+          if (s[e] > 24 || s[e + 1] > 24 || s[e + 2] > 24) return !0;
+        return !1
+      }
+      async function start() {
+        say("Loading game data index…");
+        await window.sporeSplitReady;
+        let e = null;
+        try {
+          e = new AudioContext({
+            sampleRate: 44100,
+            latencyHint: "interactive"
+          })
+        } catch {}
+        say("Checking save storage…");
+        document.addEventListener("fullscreenchange", () => {
+          document.fullscreenElement && navigator.keyboard && navigator.keyboard.lock && navigator.keyboard.lock(["Escape"]).catch(() => {})
+        });
+        try {
+          document.documentElement.requestFullscreen({
+            navigationUI: "hide"
+          }).catch(() => {})
+        } catch {}
+        let t = null;
+        try {
+          t = (await (await fetch("gamedata/list.json")).json()).files
+        } catch {
+          t = null
+        }
+        const n = t ? await SporeWeb.packStatus() : "";
+        await SporeWeb.playOffline();
+        const s = $("screen"),
+          a = s.getContext("bitmaprenderer");
+        let o = 0;
+        say("Downloading game engine…");
+        state.status = "loading", window.Module = {
+          sporeEnv: SporeWeb.env(t, n),
+          sporeAudioContext: e,
+          arguments: ["--run"],
+          instantiateWasm: (e, t) => (fetchWasm().then(t => (say("Compiling game engine…"), WebAssembly.instantiate(t, e))).then(({
+            instance: e,
+            module: n
+          }) => {
+            booting(), t(e, n)
+          }).catch(e => problem(`Could not load the game: ${e.message}`)), {}),
+          sporeFrame: (e, t, n) => {
+            s.width === t && s.height === n || (s.width = t, s.height = n, s.style.setProperty("--aspect", `${t} / ${n}`)), "loading" === state.status && (o = o || performance.now(), (hasPicture(e, t, n) || performance.now() - o > 15e3) && reveal()), a.transferFromImageBitmap(e), state.frames++
+          },
+          print: log,
+          printErr: log,
+          onExit: e => {
+            // Guard: ignore repeat calls so exitRuntime() is not re-entered
+            if (state.status === "exited" || state.status === "aborted") return;
+            state.status = "exited " + e, problem(`The game closed (code ${e}). Reload the page to play again.`)
+          },
+          onAbort: e => {
+            // Guard: ignore repeat calls so exitRuntime() is not re-entered
+            if (state.status === "exited" || state.status === "aborted") return;
+            state.status = "aborted", problem(`The game stopped: ${e}. Reload the page to try again.`)
+          }
+        };
+        const r = document.createElement("script");
+        r.src = "spore.js", r.onerror = () => problem("spore.js is missing: put spore.js in the same folder as this page."), document.body.appendChild(r)
+      }
+      SporeWeb.wireInput($("screen"), () => "running" === state.status);
+      const missing = [];
+      self.crossOriginIsolated || missing.push("a cross-origin isolated page (serve it with serve.py)"), navigator.gpu || missing.push("WebGPU"), "function" != typeof WebAssembly.Suspending && missing.push("WebAssembly JSPI"), navigator.storage && navigator.storage.getDirectory || missing.push("the origin private file system");
+      if (missing.length) problem("This browser cannot run the game. It needs " + missing.join(", ") + ". Use a recent Chrome or Edge.");
+      else {
+        say("Press play to start");
+        $("start").onclick = () => { $("start").hidden = !0; start(); };
+      }
+    </script>
+  </body>
+</html>
