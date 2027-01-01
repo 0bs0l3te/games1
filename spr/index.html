@@ -269,7 +269,7 @@
       function assetsText() {
         const total = SPORE_WASM_SIZE + (window.sporeTotal || 0);
         const got = Math.min(wasmGot + shimGot, total);
-        return `Loading game files… ${MB(got)} / ${MB(total)}`;
+        return `Loading game files… ${MB(got)}`;
       }
 
       function paintAssets() {
@@ -280,9 +280,7 @@
         bootStart = performance.now(), bootTimer = setInterval(() => {
           const secs = Math.round((performance.now() - bootStart) / 1000);
           const total = SPORE_WASM_SIZE + (window.sporeTotal || 0);
-          if (shimGot === 0) say(`Starting game engine… ${secs}s`);
-          else if (wasmGot + shimGot < total) say(assetsText());
-          else say(`Almost ready, waiting for first frame… ${secs}s`);
+          say(`Starting game engine… ${secs}s (${MB(shimGot)} game files read)`);
         }, 200)
       }
 
