@@ -76,6 +76,18 @@
         padding: 0 16px;
       }
 
+      #start {
+        display: block;
+        margin: 120px auto 0;
+        font-family: cursive;
+        font-size: 32px;
+        color: #000;
+        background: #fff;
+        border: 3px solid #000;
+        padding: 12px 28px;
+        cursor: pointer;
+      }
+
       [hidden] {
         display: none !important;
       }
@@ -85,7 +97,8 @@
   <body>
     <canvas height="768" id="screen" width="1024"></canvas>
     <div class="overlay" id="front">
-      <div id="status">LOADING...</div>
+      <div id="status">Press play to start</div>
+      <button id="start">play spore</button>
       <div hidden="" id="problem"></div>
     </div>
 <script>
@@ -253,7 +266,7 @@
       const say = t => { $("status").textContent = t; };
 
       function problem(e) {
-        $("status").hidden = !0, $("front").classList.remove("gone"), $("problem").hidden = !1, $("problem").textContent = e
+        $("status").hidden = !0, $("start").hidden = !0, $("front").classList.remove("gone"), $("problem").hidden = !1, $("problem").textContent = e
       }
 
       // ---- asset counter ----
@@ -385,8 +398,8 @@
       self.crossOriginIsolated || missing.push("a cross-origin isolated page (serve it with serve.py)"), navigator.gpu || missing.push("WebGPU"), "function" != typeof WebAssembly.Suspending && missing.push("WebAssembly JSPI"), navigator.storage && navigator.storage.getDirectory || missing.push("the origin private file system");
       if (missing.length) problem("This browser cannot run the game. It needs " + missing.join(", ") + ". Use a recent Chrome or Edge.");
       else {
-        say("Checking browser…");
-        start();
+        say("Press play to start");
+        $("start").onclick = () => { $("start").hidden = !0; start(); };
       }
     </script>
   </body>
